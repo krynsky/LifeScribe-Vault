@@ -7,6 +7,11 @@ const host = process.env.TAURI_DEV_HOST;
 export default defineConfig(async () => ({
   plugins: [react()],
   clearScreen: false,
+  build: {
+    // macOS renders in the system WKWebView: macOS 11 = Safari 14. Vite 7's
+    // default target (Safari 16) would leave newer syntax untranspiled.
+    target: ["safari14", "chrome105", "edge105"],
+  },
   server: {
     port: 1420,
     strictPort: true,

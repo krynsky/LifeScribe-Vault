@@ -39,6 +39,19 @@ vi.mock("../api/vaultApi", () => ({
 
 vi.mock("@tauri-apps/plugin-dialog", () => ({ open: vi.fn() }));
 
+// Lets one test simulate an unexpected (non-refusal) failure inside the load.
+const rebaseFault = vi.hoisted(() => ({ enabled: false }));
+vi.mock("../domain/packRebase", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../domain/packRebase")>();
+  return {
+    ...actual,
+    rebaseCustomPack: (...args: Parameters<typeof actual.rebaseCustomPack>) => {
+      if (rebaseFault.enabled) throw new TypeError("simulated runtime failure");
+      return actual.rebaseCustomPack(...args);
+    },
+  };
+});
+
 const mocked = vi.mocked(vaultApi);
 
 const SECTION_KEY = "digital-executors";
@@ -206,6 +219,89 @@ describe("Dashboard branded phase states", () => {
 
     expect(screen.getByLabelText("Executor legal name")).toBeInTheDocument();
     expect(screen.getByLabelText("New bundled note")).toBeInTheDocument();
+  });
+
+  describe("on a WebView without structuredClone (Safari < 15.4, macOS 11)", () => {
+    afterEach(() => {
+      vi.unstubAllGlobals();
+    });
+
+    function customVaultSnapshot() {
+      // Built with JSON, before the global is removed.
+      const oldBase = JSON.parse(JSON.stringify(basePackJson)) as FormPack;
+      const custom = JSON.parse(JSON.stringify(oldBase)) as FormPack;
+      custom.sections.find((section) => section.sectionKey === SECTION_KEY)!.groups[0].fields.find(
+        (field) => field.systemKey === "executorName",
+      )!.label = "Executor legal name";
+      return { customPack: custom, customPackBase: oldBase };
+    }
+
+    it("opens a vault that already holds a saved custom form", async () => {
+      const snapshot = customVaultSnapshot();
+      vi.stubGlobal("structuredClone", undefined);
+      mocked.loadVaultSnapshot.mockResolvedValue({ snapshot, generation: 3, recovered: false });
+
+      renderDashboard();
+
+      expect(await screen.findByText("Welcome, Dana")).toBeInTheDocument();
+      expect(screen.queryByText("This vault needs a newer app")).not.toBeInTheDocument();
+    });
+
+    it("saves a form edit and reloads it from the stored custom form", async () => {
+      vi.stubGlobal("structuredClone", undefined);
+      const savedSnapshots: unknown[] = [];
+      mocked.saveVaultSnapshot.mockImplementation(async (snapshot) => {
+        savedSnapshots.push(snapshot);
+        return { generation: 2 };
+      });
+      mocked.loadVaultSnapshot.mockImplementation(async () =>
+        savedSnapshots.length > 0
+          ? { snapshot: savedSnapshots[savedSnapshots.length - 1] as never, generation: 2, recovered: false }
+          : Promise.reject("NotFound"),
+      );
+
+      localStorage.setItem("lifescribe.packEditorEnabled", "true");
+      try {
+        renderDashboard();
+        await screen.findByText("Welcome, Dana");
+        const user = userEvent.setup();
+        await user.click(sidebarSectionButton());
+        await user.click(await screen.findByRole("button", { name: "Edit this form" }));
+        await user.click(screen.getByRole("button", { name: "Edit field Full name" }));
+        const labelInput = screen.getByLabelText("Label");
+        await user.clear(labelInput);
+        await user.type(labelInput, "Legal full name");
+        await user.click(screen.getByRole("button", { name: "Save form changes" }));
+
+        await vi.waitFor(() => expect(savedSnapshots.length).toBeGreaterThan(0));
+        // The post-save reload rebases the stored custom form onto the bundled pack.
+        await vi.waitFor(() => expect(mocked.loadVaultSnapshot.mock.calls.length).toBeGreaterThan(1));
+        await vi.waitFor(() => expect(screen.queryByText("Opening your vault…")).not.toBeInTheDocument());
+        expect(screen.getByRole("button", { name: /^Digital Executors/ })).toBeInTheDocument();
+        expect(screen.queryByText("This vault needs a newer app")).not.toBeInTheDocument();
+        expect(screen.queryByText("Something went wrong")).not.toBeInTheDocument();
+      } finally {
+        localStorage.clear();
+      }
+    });
+  });
+
+  it("reports an unexpected form-load failure as an error, not 'needs a newer app'", async () => {
+    rebaseFault.enabled = true;
+    const pack = JSON.parse(JSON.stringify(basePackJson));
+    mocked.loadVaultSnapshot.mockResolvedValue({
+      snapshot: { customPack: pack, customPackBase: pack },
+      generation: 1,
+      recovered: false,
+    });
+    const logged = vi.spyOn(console, "error").mockImplementation(() => undefined);
+
+    renderDashboard();
+
+    expect(await screen.findByText("Something went wrong")).toBeInTheDocument();
+    expect(screen.queryByText("This vault needs a newer app")).not.toBeInTheDocument();
+    logged.mockRestore();
+    rebaseFault.enabled = false;
   });
 
   it("blocks a saved custom form whose minimum app version is newer", async () => {

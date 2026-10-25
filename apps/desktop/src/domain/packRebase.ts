@@ -1,4 +1,6 @@
 import type { FormPack } from "./formModel";
+import { deepClone } from "./deepClone";
+import { PackBlockedError } from "./packErrors";
 
 function equal(left: unknown, right: unknown): boolean {
   return JSON.stringify(left) === JSON.stringify(right);
@@ -16,12 +18,12 @@ function itemKey(value: unknown): string | null {
 }
 
 function mergeValue(oldBase: unknown, custom: unknown, newBase: unknown): unknown {
-  if (equal(custom, oldBase)) return structuredClone(newBase);
-  if (equal(newBase, oldBase)) return structuredClone(custom);
+  if (equal(custom, oldBase)) return deepClone(newBase);
+  if (equal(newBase, oldBase)) return deepClone(custom);
 
   if (Array.isArray(oldBase) && Array.isArray(custom) && Array.isArray(newBase)) {
     const keyed = [...oldBase, ...custom, ...newBase].every((item) => itemKey(item) !== null);
-    if (!keyed) return structuredClone(custom);
+    if (!keyed) return deepClone(custom);
     const oldMap = new Map(oldBase.map((item) => [itemKey(item)!, item]));
     const customMap = new Map(custom.map((item) => [itemKey(item)!, item]));
     const newMap = new Map(newBase.map((item) => [itemKey(item)!, item]));
@@ -34,11 +36,11 @@ function mergeValue(oldBase: unknown, custom: unknown, newBase: unknown): unknow
       const customItem = customMap.get(key);
       const newItem = newMap.get(key);
       if (oldItem !== undefined && customItem === undefined) return [];
-      if (customItem === undefined) return newItem === undefined ? [] : [structuredClone(newItem)];
+      if (customItem === undefined) return newItem === undefined ? [] : [deepClone(newItem)];
       if (newItem === undefined) {
         return oldItem !== undefined && equal(customItem, oldItem)
           ? []
-          : [structuredClone(customItem)];
+          : [deepClone(customItem)];
       }
       return [mergeValue(oldItem, customItem, newItem)];
     });
@@ -53,7 +55,7 @@ function mergeValue(oldBase: unknown, custom: unknown, newBase: unknown): unknow
   const newRecord = typeof newBase === "object" && newBase !== null && !Array.isArray(newBase)
     ? newBase as Record<string, unknown>
     : null;
-  if (!oldRecord || !customRecord || !newRecord) return structuredClone(custom);
+  if (!oldRecord || !customRecord || !newRecord) return deepClone(custom);
 
   const result: Record<string, unknown> = {};
   const keys = new Set([...Object.keys(oldRecord), ...Object.keys(customRecord), ...Object.keys(newRecord)]);
@@ -63,12 +65,12 @@ function mergeValue(oldBase: unknown, custom: unknown, newBase: unknown): unknow
     const newPresent = Object.prototype.hasOwnProperty.call(newRecord, key);
     if (wasPresent && !customizedPresent) continue;
     if (!customizedPresent) {
-      if (newPresent) result[key] = structuredClone(newRecord[key]);
+      if (newPresent) result[key] = deepClone(newRecord[key]);
       continue;
     }
     if (!newPresent) {
       if (!wasPresent || !equal(customRecord[key], oldRecord[key])) {
-        result[key] = structuredClone(customRecord[key]);
+        result[key] = deepClone(customRecord[key]);
       }
       continue;
     }
@@ -80,7 +82,7 @@ function mergeValue(oldBase: unknown, custom: unknown, newBase: unknown): unknow
 /** Three-way stable-ID rebase: user deltas win; untouched base content updates. */
 export function rebaseCustomPack(oldBase: FormPack, custom: FormPack, newBase: FormPack): FormPack {
   if (oldBase.packId !== custom.packId || oldBase.packId !== newBase.packId) {
-    throw new Error("The saved custom form belongs to a different base pack.");
+    throw new PackBlockedError("The saved custom form belongs to a different base pack.");
   }
   const rebased = mergeValue(oldBase, custom, newBase) as FormPack;
   rebased.schemaVersion = Math.max(custom.schemaVersion, newBase.schemaVersion);

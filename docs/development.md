@@ -590,6 +590,22 @@ a base pack or a module option was deleted with the module system.
 - No cloud sync, telemetry, death detection, or remote release services without
   a new product decision.
 
+## Older WebViews (macOS 11 / Safari 14)
+
+The macOS build renders in the system WKWebView, so the JS runtime is whatever
+Safari the user's macOS ships — macOS 11 (the bundle's `minimumSystemVersion`)
+is Safari 14, which lacks `structuredClone`, `Object.hasOwn` and `.at()`.
+
+- `vite.config.ts` sets `build.target` to Safari 14 so syntax is lowered; it
+  cannot add missing runtime APIs.
+- App code is held to ES2020 by `tsconfig.json` (`lib`), which catches `.at()`,
+  `Object.hasOwn`, `replaceAll`, etc. It does **not** catch `structuredClone`
+  (a DOM-lib global) — use `deepClone` from `domain/deepClone.ts`.
+- `src/polyfills.ts` (imported first in `main.tsx`) fills `structuredClone`,
+  `Object.hasOwn` and `.at()` for dependencies (react-markdown, jsPDF).
+- A form-load failure that is not a deliberate `PackBlockedError` shows
+  "Something went wrong", never "This vault needs a newer app".
+
 ## Known gaps
 
 Real, deliberately unfixed, and worth knowing before you touch nearby code:

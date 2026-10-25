@@ -45,6 +45,7 @@ import { deriveAutoMigration } from "../creator/packAutoMigrate";
 import { buildDraftPayload, parseDraftPayload } from "../domain/draft";
 import type { FormPack, MergeNotice, ResolvedSection, UserOverlay } from "../domain/formModel";
 import { loadDefaultPack } from "../domain/loadDefaultPack";
+import { PackBlockedError } from "../domain/packErrors";
 import { rebaseCustomPack } from "../domain/packRebase";
 import { validatePack, validatePackUpgrade } from "../domain/packValidation";
 import { compareSemver } from "../domain/semver";
@@ -147,35 +148,35 @@ async function resolveBasePack(parsed: ParsedSnapshot): Promise<{
 }> {
   const bundledBase = await loadDefaultPack();
   if (compareSemver(packageJson.version, bundledBase.minAppVersion) < 0) {
-    throw new Error(`This form requires LifeScribe Vault ${bundledBase.minAppVersion} or later.`);
+    throw new PackBlockedError(`This form requires LifeScribe Vault ${bundledBase.minAppVersion} or later.`);
   }
   if (!parsed.customPack) return { pack: bundledBase, bundledBase };
 
   const customValidation = validatePack(parsed.customPack);
   if (!customValidation.ok) {
-    throw new Error(`The saved custom form is invalid: ${customValidation.errors.join("; ")}`);
+    throw new PackBlockedError(`The saved custom form is invalid: ${customValidation.errors.join("; ")}`);
   }
   let effective = customValidation.pack;
   if (parsed.customPackBase) {
     const baseValidation = validatePack(parsed.customPackBase);
     if (!baseValidation.ok) {
-      throw new Error(`The saved custom-form baseline is invalid: ${baseValidation.errors.join("; ")}`);
+      throw new PackBlockedError(`The saved custom-form baseline is invalid: ${baseValidation.errors.join("; ")}`);
     }
     effective = rebaseCustomPack(baseValidation.pack, effective, bundledBase);
   } else if (effective.packId !== bundledBase.packId) {
-    throw new Error("The saved custom form belongs to a different bundled form pack.");
+    throw new PackBlockedError("The saved custom form belongs to a different bundled form pack.");
   }
 
   const rebasedValidation = validatePack(effective);
   if (!rebasedValidation.ok) {
-    throw new Error(`The rebased custom form is invalid: ${rebasedValidation.errors.join("; ")}`);
+    throw new PackBlockedError(`The rebased custom form is invalid: ${rebasedValidation.errors.join("; ")}`);
   }
   const upgrade = validatePackUpgrade(bundledBase, rebasedValidation.pack);
   if (upgrade.errors.length > 0) {
-    throw new Error(`The saved custom form is incompatible: ${upgrade.errors.join("; ")}`);
+    throw new PackBlockedError(`The saved custom form is incompatible: ${upgrade.errors.join("; ")}`);
   }
   if (compareSemver(packageJson.version, rebasedValidation.pack.minAppVersion) < 0) {
-    throw new Error(
+    throw new PackBlockedError(
       `This form requires LifeScribe Vault ${rebasedValidation.pack.minAppVersion} or later.`,
     );
   }
@@ -361,8 +362,15 @@ export function Dashboard({ ownerNameHint = "", onLocked }: DashboardProps) {
         };
       } catch (error) {
         if (isCurrent) {
-          setBlockedMessage(error instanceof Error ? error.message : "The saved custom form is invalid.");
-          setPhase("blocked");
+          if (error instanceof PackBlockedError) {
+            setBlockedMessage(error.message);
+            setPhase("blocked");
+          } else {
+            // Unexpected failure (not a version/validity refusal): don't tell
+            // the user to update, and leave the vault untouched.
+            console.error("Vault form could not be resolved", error);
+            setPhase("error");
+          }
         }
         return;
       }
