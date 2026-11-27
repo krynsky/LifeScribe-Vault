@@ -1,0 +1,64 @@
+name: macOS launch test
+
+# Diagnostic only: builds the DMG, installs it like a downloaded app
+# (quarantine flag set), launches it, and checks it actually starts.
+# Never publishes anything.
+on:
+  push:
+    branches: [ci/macos-launch-test]
+  workflow_dispatch:
+
+jobs:
+  launch:
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [xcode-27, macos-26]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin
+
+      - name: Environment
+        run: |
+          sw_vers; uname -m; system_profiler SPHardwareDataType | head -12
+          whoami; stat -f '%Su' /dev/console
+
+      - name: Build
+        run: |
+          npm install
+          npm run build
+
+      - name: Install DMG to /Applications with quarantine flag
+        run: |
+          DMG=$(ls apps/desktop/src-tauri/target/release/bundle/dmg/*.dmg)
+          # Quarantine the DMG like a browser download would.
+          xattr -w com.apple.quarantine "0083;$(printf '%x' $(date +%s));Safari;" "$DMG"
+          MOUNT=$(mktemp -d)
+          hdiutil attach "$DMG" -mountpoint "$MOUNT" -nobrowse -readonly
+          cp -R "$MOUNT"/*.app /Applications/
+          hdiutil detach "$MOUNT"
+          xattr -w com.apple.quarantine "0083;$(printf '%x' $(date +%s));Safari;" "/Applications/LifeScribe Vault.app"
+          xattr -l "/Applications/LifeScribe Vault.app"
+          codesign -dv --verbose=2 "/Applications/LifeScribe Vault.app" || true
+          spctl --assess --type execute -vv "/Applications/LifeScribe Vault.app" || true
+
+      - name: Launch via LaunchServices (like a Dock/Finder open)
+        run: bash scripts/ci/macos-launch-check.sh open
+
+      - name: Launch binary directly (captures stderr)
+        if: always()
+        run: bash scripts/ci/macos-launch-check.sh direct
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: launch-diagnostics-${{ matrix.runner }}
+          path: diag/
+          if-no-files-found: warn
