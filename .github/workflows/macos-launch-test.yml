@@ -49,9 +49,24 @@ jobs:
           codesign -dv --verbose=2 "/Applications/LifeScribe Vault.app" || true
           spctl --assess --type execute -vv "/Applications/LifeScribe Vault.app" || true
 
-      - name: Launch via LaunchServices (like a Dock/Finder open)
+      - name: Launch while still quarantined (expect Gatekeeper block; no human to click)
+        continue-on-error: true
         timeout-minutes: 6
         run: bash scripts/ci/macos-launch-check.sh open
+
+      - name: Simulate "Open Anyway" approval
+        if: always()
+        run: |
+          pkill -x lifescribe-vault-v2 || true
+          sudo spctl --add --label LifeScribeTest "/Applications/LifeScribe Vault.app" || true
+          sudo xattr -dr com.apple.quarantine "/Applications/LifeScribe Vault.app"
+          xattr -l "/Applications/LifeScribe Vault.app" || true
+          spctl --assess --type execute -vv "/Applications/LifeScribe Vault.app" || true
+
+      - name: Launch via LaunchServices after approval (the user's situation)
+        if: always()
+        timeout-minutes: 6
+        run: bash scripts/ci/macos-launch-check.sh open-approved
 
       - name: Launch binary directly (captures stderr)
         if: always()

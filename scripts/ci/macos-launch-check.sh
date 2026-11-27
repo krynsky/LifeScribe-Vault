@@ -11,7 +11,7 @@ BIN="$APP/Contents/MacOS/lifescribe-vault-v2"
 mkdir -p diag
 pkill -x lifescribe-vault-v2 2>/dev/null; sleep 2
 
-if [ "$MODE" = open ]; then
+if [ "$MODE" != direct ]; then
   tmo 30 open "$APP"
   echo "open exit: $?"
 else
